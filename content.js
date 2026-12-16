@@ -20,6 +20,7 @@
   const CURRENT_HL = 'remarkable-current';
   const SAVED_HL = 'remarkable-saved';
   const MAX_MATCHES = 5000;
+  const IS_PDF_VIEWER = location.protocol === 'chrome-extension:' && location.pathname.endsWith('/viewer.html');
   const RESOLVE_DISTANCE = 600;
   const INLINE_TAGS = new Set([
     'SPAN', 'A', 'B', 'I', 'U', 'S', 'EM', 'STRONG', 'SMALL', 'SUB', 'SUP', 'MARK', 'CODE',
@@ -86,6 +87,10 @@
     window.scrollTo({ left: windowX, behavior: 'instant' });
     if (field) scrollFieldTo(field, range);
     let rect = range.getBoundingClientRect();
+    if (IS_PDF_VIEWER && (rect.left < 0 || rect.right > document.documentElement.clientWidth)) {
+      window.scrollBy({ left: rect.left + rect.width / 2 - document.documentElement.clientWidth / 2, behavior: 'instant' });
+      rect = range.getBoundingClientRect();
+    }
     if (rect.top < 0 || rect.bottom > window.innerHeight) {
       window.scrollBy({ top: rect.top + rect.height / 2 - window.innerHeight / 2, behavior: 'instant' });
       rect = range.getBoundingClientRect();

@@ -12,7 +12,10 @@
       position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
       color: #fff; font: 14px system-ui, sans-serif; text-align: center; max-width: 80vw;
     }
-    #pages { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px 0; }
+    #pages {
+      display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px;
+      width: max-content; min-width: 100%; box-sizing: border-box;
+    }
     .page { position: relative; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.4); }
     .page canvas { display: block; }
   </style>

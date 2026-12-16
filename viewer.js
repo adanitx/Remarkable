@@ -7,27 +7,59 @@ const pagesEl = document.getElementById('pages');
 const params = new URLSearchParams(location.search);
 const src = params.get('src');
 const canvasRenderers = new WeakMap();
+const renderedPages = new Set();
+const MAX_CANVAS_PIXELS = 32 * 1024 * 1024;
 
 const lazyCanvas = new IntersectionObserver((entries) => {
   for (const entry of entries) {
     if (!entry.isIntersecting) continue;
     lazyCanvas.unobserve(entry.target);
+    renderedPages.add(entry.target);
     canvasRenderers.get(entry.target)?.();
   }
 }, { rootMargin: '1000px 0px' });
 
 function renderCanvas(page, viewport, canvas) {
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(viewport.width * dpr);
-  canvas.height = Math.floor(viewport.height * dpr);
+  const area = viewport.width * viewport.height;
+  const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_CANVAS_PIXELS / area));
+  canvas.renderTask?.cancel();
+  const target = canvas.width ? document.createElement('canvas') : canvas;
+  target.width = Math.floor(viewport.width * dpr);
+  target.height = Math.floor(viewport.height * dpr);
   canvas.style.width = `${viewport.width}px`;
   canvas.style.height = `${viewport.height}px`;
-  return page.render({
-    canvasContext: canvas.getContext('2d'),
+  const task = page.render({
+    canvasContext: target.getContext('2d'),
     viewport,
     transform: [dpr, 0, 0, dpr, 0, 0]
-  }).promise;
+  });
+  canvas.renderTask = task;
+  return task.promise.then(() => {
+    if (target === canvas) return;
+    canvas.width = target.width;
+    canvas.height = target.height;
+    canvas.getContext('2d').drawImage(target, 0, 0);
+  }, (error) => {
+    if (error?.name !== 'RenderingCancelledException') throw error;
+  }).finally(() => {
+    if (canvas.renderTask === task) canvas.renderTask = null;
+  });
 }
+
+// Browser zoom changes devicePixelRatio; re-render pages so the PDF stays sharp at the new zoom.
+let renderedRatio = window.devicePixelRatio;
+let rerenderTimer = 0;
+window.addEventListener('resize', () => {
+  if (window.devicePixelRatio === renderedRatio) return;
+  clearTimeout(rerenderTimer);
+  rerenderTimer = setTimeout(() => {
+    renderedRatio = window.devicePixelRatio;
+    for (const wrap of renderedPages) {
+      renderedPages.delete(wrap);
+      lazyCanvas.observe(wrap);
+    }
+  }, 200);
+});
 
 function askPassword(updatePassword, reason, task) {
   const incorrect = reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD;
