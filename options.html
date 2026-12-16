@@ -128,6 +128,24 @@
       </div>
     </section>
 
+    <section class="card">
+      <h2>Hojas de cálculo (Excel)</h2>
+      <div class="field">
+        <div class="field-text">
+          <div class="field-label">Modo Excel</div>
+          <div class="hint">Con el atajo de búsqueda, los enlaces a .xlsx, .xlsm, .xlsb, .xls, .ods o .csv se abren en el visor de hojas de Remarkable, que busca en todas las hojas. En Excel para la web, la barra usa la búsqueda del propio Excel. No afecta a webs normales ni a PDF.</div>
+        </div>
+        <div class="field-control"><input type="checkbox" id="excelMode"></div>
+      </div>
+      <div class="field">
+        <div class="field-text">
+          <div class="field-label">Abrir un archivo local</div>
+          <div class="hint">Chrome descarga los archivos de Excel en lugar de mostrarlos: ábrelos desde aquí (o descarga una copia desde Excel para la web) para buscar en ellos.</div>
+        </div>
+        <div class="field-control"><button id="open-sheet" type="button">Abrir hoja de cálculo…</button></div>
+      </div>
+    </section>
+
     <div class="actions">
       <button class="primary" id="save">Guardar</button>
       <button id="reset">Restaurar valores</button>

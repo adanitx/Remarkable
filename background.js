@@ -1,5 +1,7 @@
 const PDF_PATH = /\.pdf$/i;
+const SHEET_PATH = /\.(xlsx|xlsm|xlsb|xls|ods|csv|tsv)$/i;
 const VIEWER_PAGE = 'viewer.html';
+const SHEET_PAGE = 'sheet.html';
 const CAPTURE_PAGE = 'capture.html';
 const SETTINGS_VERSION = 3;
 
@@ -113,10 +115,23 @@ chrome.commands.onCommand.addListener(async (command) => {
 
   const type = command === 'show-halo' ? 'halo' : 'open-bar';
   const viewerBase = chrome.runtime.getURL(VIEWER_PAGE);
+  const sheetBase = chrome.runtime.getURL(SHEET_PAGE);
 
-  if (url.startsWith(viewerBase)) {
+  if (url.startsWith(viewerBase) || url.startsWith(sheetBase)) {
     chrome.runtime.sendMessage({ type }).catch(() => {});
     return;
+  }
+
+  if (url && SHEET_PATH.test(new URL(url).pathname)) {
+    const { excelMode } = await chrome.storage.sync.get({ excelMode: true });
+    if (excelMode) {
+      await chrome.tabs.create({
+        url: `${sheetBase}?src=${encodeURIComponent(url)}&cmd=${type}`,
+        index: tab.index + 1,
+        openerTabId: tab.id
+      });
+      return;
+    }
   }
 
   if (url && PDF_PATH.test(new URL(url).pathname)) {

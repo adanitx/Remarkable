@@ -6,7 +6,8 @@ const DEFAULTS = {
   haloColor: '#ff3b30',
   highlightLimit: 500,
   capturePadding: 150,
-  darkMode: false
+  darkMode: false,
+  excelMode: true
 };
 
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta']);
@@ -58,8 +59,13 @@ function fill(settings) {
   document.getElementById('highlightLimit').value = settings.highlightLimit;
   document.getElementById('capturePadding').value = settings.capturePadding;
   document.getElementById('darkMode').checked = settings.darkMode;
+  document.getElementById('excelMode').checked = settings.excelMode;
   applyTheme(settings.darkMode);
 }
+
+document.getElementById('open-sheet').addEventListener('click', () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('sheet.html') });
+});
 
 function applyTheme(dark) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -104,7 +110,8 @@ document.getElementById('save').addEventListener('click', async () => {
     haloColor: document.getElementById('haloColor').value,
     highlightLimit: limit,
     capturePadding: padding,
-    darkMode: document.getElementById('darkMode').checked
+    darkMode: document.getElementById('darkMode').checked,
+    excelMode: document.getElementById('excelMode').checked
   };
   await chrome.storage.sync.set(settings);
   fill(settings);

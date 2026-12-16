@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Remarkable: hoja de cálculo</title>
+  <link rel="stylesheet" href="remarkable.css">
+  <style>
+    html, body { margin: 0; background: #e8eaed; font: 13px system-ui, sans-serif; color: #202124; }
+    #toolbar {
+      position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 10px;
+      padding: 8px 12px; background: #3c4043; color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35);
+    }
+    #toolbar button, #toolbar label.button {
+      font: inherit; color: #fff; background: #5f6368; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer;
+    }
+    #toolbar button:hover, #toolbar label.button:hover { background: #7a7f85; }
+    #file-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 30vw; }
+    #index { display: flex; gap: 4px; overflow-x: auto; flex: 1; scrollbar-width: thin; }
+    #index button { white-space: nowrap; padding: 4px 8px; }
+    #index button::after { content: attr(data-name); }
+    #file-input { display: none; }
+    #status { padding: 48px 16px; text-align: center; color: #3c4043; font-size: 14px; }
+    #status.drop { outline: 3px dashed #1a73e8; outline-offset: -16px; }
+    #sheets { padding: 16px; width: max-content; min-width: 100%; box-sizing: border-box; }
+    section.sheet { margin-bottom: 28px; }
+    section.sheet h2 { font-size: 15px; margin: 0 0 8px; }
+    section.sheet h2 .hidden-tag { font-weight: 400; color: #5f6368; }
+    table { border-collapse: collapse; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+    th, td { border: 1px solid #dadce0; padding: 2px 6px; white-space: pre; vertical-align: top; max-width: 480px; overflow: hidden; text-overflow: ellipsis; }
+    td.wrap { white-space: pre-wrap; }
+    td.num { text-align: right; }
+    thead th, tbody th { background: #f1f3f4; color: #5f6368; font-weight: 500; text-align: center; }
+    tbody th { min-width: 32px; }
+    .empty-sheet { color: #5f6368; font-style: italic; }
+  </style>
+</head>
+<body>
+  <div id="toolbar">
+    <span id="file-name">Remarkable: hoja de cálculo</span>
+    <label class="button" for="file-input" title="Abrir un archivo .xlsx, .xlsm, .xlsb, .xls, .ods o .csv">Abrir archivo…</label>
+    <input type="file" id="file-input" accept=".xlsx,.xlsm,.xlsb,.xls,.ods,.csv,.tsv">
+    <nav id="index" aria-label="Hojas"></nav>
+  </div>
+  <div id="status">Abre o arrastra aquí una hoja de cálculo (.xlsx, .xlsm, .xlsb, .xls, .ods, .csv) para buscar en todas sus hojas.</div>
+  <div id="sheets"></div>
+  <script src="vendor/sheetjs/xlsx.full.min.js"></script>
+  <script src="content.js"></script>
+  <script src="sheet.js"></script>
+</body>
+</html>
