@@ -143,6 +143,20 @@ async function refreshPermissions() {
   if (!fileGranted) pending = 'pendiente (permiso de sitio)';
   else if (!fileAllowed) pending = 'pendiente (activar «Permitir acceso a las URL de archivos»)';
   setPermStatus(document.getElementById('file-status'), fileGranted && fileAllowed, pending);
+  placePermissions(web && fileGranted && fileAllowed);
+}
+
+function placePermissions(allGranted) {
+  const card = document.getElementById('permissions');
+  const main = card.parentElement;
+  if (allGranted) {
+    if (main.lastElementChild !== card) main.appendChild(card);
+    card.style.margin = '24px 0 0';
+  } else {
+    const header = main.querySelector('header');
+    if (header.nextElementSibling !== card) header.after(card);
+    card.style.margin = '0 0 16px';
+  }
 }
 
 document.getElementById('web-request').addEventListener('click', async () => {
