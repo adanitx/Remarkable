@@ -7,7 +7,8 @@ const DEFAULTS = {
   highlightLimit: 500,
   capturePadding: 150,
   darkMode: false,
-  excelMode: true
+  excelMode: true,
+  excelWorkbook: false
 };
 
 const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta']);

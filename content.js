@@ -14,7 +14,8 @@
     highlightLimit: 500,
     capturePadding: 150,
     darkMode: false,
-    excelMode: true
+    excelMode: true,
+    excelWorkbook: false
   };
 
   const MATCH_HL = 'remarkable-match';
@@ -65,6 +66,7 @@
     }
     state.host?.classList.toggle('dark', !!settings.darkMode);
     if (!settings.excelMode) state.delegate = false;
+    updateScopeButton();
   });
 
   function scrollFieldTo(field, range) {
@@ -516,7 +518,8 @@
 
   // Excel for the web draws cells on <canvas>: the bridge drives Excel's own "Find all" and halos its active cell.
   const EXCEL_HOST = /(^|\.)(officeapps(-df)?\.live\.com|cloud\.microsoft)$/i;
-  const excel = { token: 0, nav: 0, layer: null, busyUntil: 0 };
+  const excel = { token: 0, nav: 0, layer: null, busyUntil: 0, at: -1 };
+  const excelDirections = new WeakMap();
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   async function waitFor(fn, timeout = 4000) {
@@ -576,6 +579,134 @@
     return input;
   }
 
+  const excelScopes = new WeakMap();
+
+  // "Within" dropdown options are Selection, Sheet, Workbook: pick by position so it works in any language.
+  async function setExcelScope(workbook) {
+    const dialog = excelDialog();
+    if (!dialog || excelScopes.get(dialog) === workbook) return;
+    const dropdown = await excelOptionsDropdown('FindAndReplaceDialog-within');
+    if (!dropdown) throw new Error('No se encontró la opción «Dentro de» de Excel.');
+    if (!(await pickExcelOption(dropdown, (options) => (workbook ? options.at(-1) : options.at(-2))))) {
+      throw new Error('No se pudo abrir la opción «Dentro de» de Excel.');
+    }
+    excelScopes.set(dialog, workbook);
+  }
+
+  function nameBox() {
+    return document.getElementById('FormulaBar-NameBox-input');
+  }
+
+  function sameCell(a, b) {
+    const clean = (value) => (value || '').replace(/\$/g, '').replace(/^.*!/, '').trim().toUpperCase();
+    return !!a && clean(a) === clean(b);
+  }
+
+  async function excelOptionsDropdowns() {
+    const list = () => {
+      const dialog = excelDialog();
+      return dialog ? [...dialog.querySelectorAll('[role=combobox]')].filter((box) => box.checkVisibility()) : [];
+    };
+    if (!list().length) document.getElementById('pageRangeAccordion')?.click();
+    await waitFor(() => list().length, 2000);
+    return list();
+  }
+
+  async function excelOptionsDropdown(id) {
+    return (await excelOptionsDropdowns()).find((box) => box.id === id) ?? null;
+  }
+
+  async function openExcelOptions(dropdown) {
+    dropdown.click();
+    return waitFor(() => {
+      const list = [...document.querySelectorAll(`[id^="${dropdown.id}-list"][role=option]`)];
+      return list.length >= 2 ? list : null;
+    }, 2000);
+  }
+
+  async function pickExcelOption(dropdown, pick) {
+    const options = await openExcelOptions(dropdown);
+    if (!options) return false;
+    pick(options).click();
+    await sleep(150);
+    hideExcelDialog();
+    return true;
+  }
+
+  // "Direction" is the two-option dropdown and defaults to Down in a fresh dialog:
+  // remember that option so Up is simply the other one.
+  async function setExcelDirection(up) {
+    const dialog = excelDialog();
+    if (!dialog) return;
+    const known = excelDirections.get(dialog);
+    if (known?.up === up) return;
+    let dropdown = known ? document.getElementById(known.dropdownId) : null;
+    let downId = known?.downId;
+    if (!dropdown) {
+      for (const box of await excelOptionsDropdowns()) {
+        if (box.id === 'FindAndReplaceDialog-within') continue;
+        const options = await openExcelOptions(box);
+        if (!options) continue;
+        const selected = options.find((option) => option.getAttribute('aria-selected') === 'true') ?? options[0];
+        if (options.length === 2) {
+          dropdown = box;
+          downId = selected.id;
+        }
+        selected.click();
+        await sleep(150);
+        if (dropdown) break;
+      }
+      hideExcelDialog();
+    }
+    if (!dropdown || !downId) return;
+    if (await pickExcelOption(dropdown, (options) => options.find((option) => (option.id === downId) !== up) ?? options[0])) {
+      excelDirections.set(dialog, { up, downId, dropdownId: dropdown.id });
+    }
+  }
+
+  async function excelStep(steps, up, nav) {
+    await setExcelDirection(up);
+    const next = document.getElementById('DialogActionButton');
+    if (!next) return;
+    for (let i = 0; i < steps && nav === excel.nav; i++) {
+      const before = nameBox()?.value;
+      next.click();
+      await waitFor(() => nameBox()?.value !== before, 1000);
+    }
+  }
+
+  async function excelSelect(row, index, nav) {
+    const address = [...row.querySelectorAll('[role=gridcell]')][1]?.innerText.trim();
+    row.click();
+    if (!address || await waitFor(() => sameCell(nameBox()?.value, address), 1200)) {
+      excel.at = index;
+      return true;
+    }
+    // Some Excel modes highlight the result without moving the selection: walk there with "Find next",
+    // which follows the same order as "Find all" (and clears its list, so it is rebuilt afterwards).
+    const total = state.ranges.length;
+    let steps = 1;
+    let up = false;
+    if (excel.at >= 0) {
+      const down = (index - excel.at + total) % total;
+      up = total - down < down;
+      steps = up ? total - down : down;
+    }
+    await excelStep(steps, up, nav);
+    let found = sameCell(nameBox()?.value, address);
+    for (let i = 0; !found && i < 60 && nav === excel.nav; i++) {
+      await excelStep(1, false, nav);
+      found = sameCell(nameBox()?.value, address);
+    }
+    await setExcelDirection(false);
+    if (!excelRows().length) {
+      document.getElementById('DialogSecondaryActionButton')?.click();
+      await waitFor(() => excelRows().length, 4000);
+    }
+    if (found) excel.at = index;
+    return found && nav === excel.nav;
+  }
+
   function excelRows() {
     const pane = document.getElementById('findAndReplaceScrollablePane');
     return pane ? [...pane.querySelectorAll('[data-automationid="DetailsRow"]')] : [];
@@ -598,6 +729,7 @@
 
   async function excelFindAllNow(query) {
     const input = await openExcelFind();
+    await setExcelScope(!!settings.excelWorkbook);
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setValue.call(input, query);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -637,6 +769,10 @@
 
   async function excelRow(index) {
     const selector = `[data-automationid="DetailsRow"][data-item-index="${index}"]`;
+    if (!document.getElementById('findAndReplaceScrollablePane')) {
+      document.getElementById('DialogSecondaryActionButton')?.click();
+      await waitFor(() => excelRows().length, 4000);
+    }
     const pane = document.getElementById('findAndReplaceScrollablePane');
     if (!pane) return null;
     const scroller = pane.querySelector('.ms-ScrollablePane--contentContainer') ??
@@ -656,18 +792,23 @@
     const nav = ++excel.nav;
     const row = await excelRow(index);
     if (nav !== excel.nav || !row) return;
-    excel.busyUntil = Date.now() + 1500;
-    row.click();
-    await sleep(350);
+    excel.busyUntil = Date.now() + 60000;
+    const selected = await excelSelect(row, index, nav);
+    if (nav !== excel.nav) return;
+    // Let Excel paint the selection border before measuring it.
+    await sleep(150);
     if (nav !== excel.nav) return;
     hideExcelDialog();
-    showHalo(state.ranges[index]);
+    document.querySelectorAll('.remarkable-halo').forEach((node) => node.remove());
+    if (selected) showHalo(state.ranges[index]);
+    excel.busyUntil = Date.now() + 500;
     state.input?.focus();
   }
 
   async function runExcelSearch(query) {
     const token = ++excel.token;
     excel.nav++;
+    excel.at = -1;
     state.ranges = [];
     state.current = -1;
     if (state.count) state.count.textContent = query ? '…' : '';
@@ -700,6 +841,26 @@
       [...dialog.querySelectorAll('button')].find((button) => /cerrar|close|fermer|schlie|chiudi|fechar/i.test(button.getAttribute('aria-label') || ''));
     if (close) close.click();
     else dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+  }
+
+  function updateScopeButton() {
+    const button = state.root?.querySelector('[data-act=scope]');
+    if (!button) return;
+    button.hidden = !state.excel;
+    const workbook = !!settings.excelWorkbook;
+    button.textContent = workbook ? 'Libro' : 'Hoja';
+    button.classList.toggle('on', workbook);
+    button.title = workbook
+      ? 'Buscando en todo el libro. Clic para buscar solo en la hoja activa.'
+      : 'Buscando en la hoja activa. Clic para buscar en todas las hojas del libro.';
+  }
+
+  function toggleExcelScope() {
+    settings.excelWorkbook = !settings.excelWorkbook;
+    chrome.storage.sync.set({ excelWorkbook: settings.excelWorkbook }).catch(() => {});
+    updateScopeButton();
+    if (state.query) runSearch(state.query);
+    state.input?.focus();
   }
 
   let excelAnnounced = false;
@@ -1416,6 +1577,8 @@
     button:hover { background: #e8eaed; }
     .wrap { position: relative; }
     .saved { width: auto; padding: 0 6px; display: flex; align-items: center; gap: 2px; }
+    .scope { width: auto; padding: 0 6px; font-weight: 600; }
+    .scope.on { background: #d3e3fd; color: #0b57d0; }
     .panel {
       position: absolute; top: calc(100% + 6px); right: 0;
       min-width: 260px; max-width: 360px; max-height: 320px; overflow-y: auto;
@@ -1491,6 +1654,7 @@
           <button data-act="prev" title="Anterior (Shift+Enter / ↑)">▲</button>
           <button data-act="next" title="Siguiente (Enter / ↓)">▼</button>
           <button data-act="halo" title="Remarcar recordadas y actual (${settings.haloShortcut})">◎</button>
+          <button data-act="scope" class="scope" hidden></button>
           <button data-act="save" title="Recordar coincidencia actual">+</button>
           <button data-act="saved" class="saved" title="Coincidencias recordadas">★</button>
           <button data-act="capture" title="Capturar coincidencias recordadas">📷</button>
@@ -1506,6 +1670,7 @@
     state.input = input;
     state.count = root.querySelector('.count');
     state.panel = root.querySelector('.panel');
+    updateScopeButton();
 
     input.addEventListener('input', () => runSearch(input.value));
     input.addEventListener('keydown', (e) => {
@@ -1537,6 +1702,7 @@
       if (act === 'next') goTo(state.current + 1);
       else if (act === 'prev') goTo(state.current - 1);
       else if (act === 'halo') remarkAll();
+      else if (act === 'scope') toggleExcelScope();
       else if (act === 'save') toggleSaved();
       else if (act === 'capture') captureSaved();
       else if (act === 'saved') {
