@@ -34,7 +34,7 @@
   const savedMeta = new WeakMap();
 
   function comboFromEvent(e) {
-    if (MODIFIER_KEYS.has(e.key)) return '';
+    if (!e.key || MODIFIER_KEYS.has(e.key)) return '';
     const parts = [];
     if (e.ctrlKey) parts.push('Ctrl');
     if (e.altKey) parts.push('Alt');
@@ -107,7 +107,7 @@
   function showHalos(ranges, primary) {
     const focus = primary ?? ranges[0];
     if (!focus) return;
-    revealRange(focus);
+    if (!isImagePage()) revealRange(focus);
 
     document.querySelectorAll('.remarkable-halo').forEach((node) => node.remove());
 
@@ -220,6 +220,7 @@
   function updateSaveButton() {
     const btn = state.root?.querySelector('[data-act=save]');
     if (!btn) return;
+    btn.hidden = isImagePage();
     const range = currentRange();
     const isSaved = !!range && savedIndexOf(range) >= 0;
     btn.textContent = isSaved ? '-' : '+';
@@ -228,7 +229,7 @@
 
   function setSaved(wanted) {
     const range = currentRange();
-    if (!range || !range.toString().trim()) return;
+    if (!range || isImagePage() || !range.toString().trim()) return;
     const index = savedIndexOf(range);
     if (wanted && index < 0) state.saved.push(rememberSaved(range.cloneRange()));
     else if (!wanted && index >= 0) state.saved.splice(index, 1);
@@ -427,12 +428,222 @@
     }
   }
 
+  function imageElement() {
+    if (viewer.img) return viewer.img;
+    return document.contentType?.startsWith('image/') ? document.querySelector('body > img') : null;
+  }
+
+  function isImagePage() {
+    return !!imageElement();
+  }
+
+  const imageText = { words: null, pending: null };
+
+  const viewer = { el: null, img: null, scale: 1, drag: null };
+  const MIN_ZOOM = 0.05;
+  const MAX_ZOOM = 8;
+
+  function fitScale(img) {
+    return Math.min(1, window.innerWidth / img.naturalWidth, window.innerHeight / img.naturalHeight);
+  }
+
+  function layoutImage() {
+    const img = imageElement();
+    const { el, scale } = viewer;
+    const height = img.naturalHeight * scale;
+    Object.assign(img.style, {
+      width: `${img.naturalWidth * scale}px`,
+      height: `${height}px`,
+      margin: `${Math.max(0, (el.clientHeight - height) / 2)}px auto 0`
+    });
+  }
+
+  function setZoom(next, cx, cy) {
+    const img = imageElement();
+    const prev = viewer.scale;
+    next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+    if (next === prev) return;
+    const before = img.getBoundingClientRect();
+    const naturalX = (cx - before.left) / prev;
+    const naturalY = (cy - before.top) / prev;
+    viewer.scale = next;
+    layoutImage();
+    const after = img.getBoundingClientRect();
+    viewer.el.scrollLeft += after.left + naturalX * next - cx;
+    viewer.el.scrollTop += after.top + naturalY * next - cy;
+    document.querySelectorAll('.remarkable-halo').forEach((node) => node.remove());
+  }
+
+  function revealImageWord(word) {
+    const img = imageElement();
+    if (!viewer.el || !word) return;
+    const centerX = img.offsetLeft + ((word.x0 + word.x1) / 2) * viewer.scale;
+    const centerY = img.offsetTop + ((word.y0 + word.y1) / 2) * viewer.scale;
+    viewer.el.scrollLeft = centerX - viewer.el.clientWidth / 2;
+    viewer.el.scrollTop = centerY - viewer.el.clientHeight / 2;
+  }
+
+  function setupImageViewer() {
+    const img = imageElement();
+    if (!img || viewer.el) return;
+    const el = document.createElement('div');
+    el.id = 'remarkable-viewer';
+    Object.assign(el.style, {
+      position: 'fixed', inset: '0', overflow: 'auto', background: '#1e1e1e',
+      zIndex: '2147483000', cursor: 'grab'
+    });
+    img.removeAttribute('class');
+    img.removeAttribute('style');
+    Object.assign(img.style, { display: 'block', maxWidth: 'none', maxHeight: 'none' });
+    el.appendChild(img);
+    document.body.appendChild(el);
+    viewer.el = el;
+    viewer.img = img;
+    viewer.scale = fitScale(img);
+    layoutImage();
+
+    el.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      setZoom(viewer.scale * Math.exp(-e.deltaY * 0.002), e.clientX, e.clientY);
+    }, { passive: false });
+
+    el.addEventListener('pointerdown', (e) => {
+      viewer.drag = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false };
+      el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener('pointermove', (e) => {
+      const drag = viewer.drag;
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      el.scrollLeft = drag.left - dx;
+      el.scrollTop = drag.top - dy;
+    });
+    el.addEventListener('pointerup', () => {
+      viewer.drag = null;
+    });
+    el.addEventListener('click', (e) => {
+      if (viewer.drag?.moved) e.stopPropagation();
+    }, true);
+
+    window.addEventListener('keydown', (e) => {
+      if (e.composedPath().some((node) => node.id === 'remarkable-host')) return;
+      const center = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+      if (e.key === '+' || e.key === '=') setZoom(viewer.scale * 1.25, center.x, center.y);
+      else if (e.key === '-') setZoom(viewer.scale / 1.25, center.x, center.y);
+      else if (e.key === '0') {
+        viewer.scale = fitScale(img);
+        layoutImage();
+        el.scrollLeft = 0;
+        el.scrollTop = 0;
+      } else return;
+      e.preventDefault();
+    });
+  }
+
+  async function readImageText(img) {
+    const scale = Math.max(1, Math.min(4, 6400 / Math.max(img.naturalWidth, img.naturalHeight)));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.naturalWidth * scale);
+    canvas.height = Math.round(img.naturalHeight * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    const reply = await chrome.runtime.sendMessage({ type: 'remarkable:ocr', dataUrl: canvas.toDataURL('image/png') });
+    if (!reply || reply.error) throw new Error(reply?.error || 'El OCR no respondió.');
+    return reply.words.map(({ text, bbox }) => ({
+      text,
+      x0: bbox.x0 / scale,
+      y0: bbox.y0 / scale,
+      x1: bbox.x1 / scale,
+      y1: bbox.y1 / scale
+    }));
+  }
+
+  function imageWords() {
+    if (imageText.words) return Promise.resolve(imageText.words);
+    imageText.pending ??= readImageText(imageElement())
+      .then((words) => {
+        imageText.words = words;
+        return words;
+      })
+      .finally(() => {
+        imageText.pending = null;
+      });
+    return imageText.pending;
+  }
+
+  function imageMatch(img, word, index) {
+    return {
+      word,
+      startContainer: img,
+      endContainer: img,
+      startOffset: index,
+      endOffset: index,
+      getBoundingClientRect() {
+        const box = img.getBoundingClientRect();
+        const kx = box.width / img.naturalWidth;
+        const ky = box.height / img.naturalHeight;
+        return new DOMRect(box.left + word.x0 * kx, box.top + word.y0 * ky, (word.x1 - word.x0) * kx, (word.y1 - word.y0) * ky);
+      }
+    };
+  }
+
+  function editDistance(a, b) {
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      for (let j = 1; j <= b.length; j++) {
+        row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      }
+      prev = row;
+    }
+    return prev[b.length];
+  }
+
+  function imageWordMatches(text, needle) {
+    if (text.includes(needle)) return true;
+    const tolerance = needle.length >= 8 ? 2 : needle.length >= 5 ? 1 : 0;
+    return tolerance > 0 && editDistance(needle, text) <= tolerance;
+  }
+
+  function collectImageMatches(words, query) {
+    const needle = query.toLowerCase();
+    if (!needle) return [];
+    const img = imageElement();
+    return words
+      .filter((word) => imageWordMatches(word.text.toLowerCase(), needle))
+      .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)
+      .map((word, index) => imageMatch(img, word, index));
+  }
+
+  async function runImageSearch(query) {
+    state.ranges = [];
+    state.current = -1;
+    if (state.count) state.count.textContent = query ? '…' : '';
+    if (!query) {
+      goTo(0);
+      return;
+    }
+    let words;
+    try {
+      words = await imageWords();
+    } catch (error) {
+      console.warn('Remarkable: no se pudo leer el texto de la imagen', error);
+      if (state.query === query && state.count) state.count.textContent = 'OCR';
+      return;
+    }
+    if (state.query !== query) return;
+    state.ranges = collectImageMatches(words, query);
+    goTo(0);
+  }
+
   function overLimit() {
     return state.ranges.length > settings.highlightLimit;
   }
 
   function paintHighlights() {
-    if (!supportsHighlights) return;
+    if (!supportsHighlights || isImagePage()) return;
     if (overLimit()) CSS.highlights.delete(MATCH_HL);
     else if (state.ranges.length) CSS.highlights.set(MATCH_HL, new Highlight(...state.ranges));
     else CSS.highlights.delete(MATCH_HL);
@@ -468,12 +679,17 @@
     paintHighlights();
     updateCount();
     const range = state.ranges[state.current];
-    if (settings.haloAuto && !overLimit()) showHalo(range);
+    if (isImagePage()) revealImageWord(range.word);
+    if (isImagePage() || (settings.haloAuto && !overLimit())) showHalo(range);
     else revealRange(range);
   }
 
   function runSearch(query) {
     state.query = query;
+    if (isImagePage()) {
+      runImageSearch(query);
+      return;
+    }
     state.ranges = collectRanges(query);
     state.current = -1;
     startWatching();
@@ -482,7 +698,7 @@
   }
 
   function refreshRanges() {
-    if (!state.query || !state.host) return;
+    if (!state.query || !state.host || isImagePage()) return;
     const previous = state.current;
     state.ranges = collectRanges(state.query);
     resolveSaved();
@@ -1046,6 +1262,14 @@
       remarkAll();
     }
   }
+
+  const warmImageText = () => {
+    if (!isImagePage()) return;
+    setupImageViewer();
+    imageWords().catch(() => {});
+  };
+  if (document.readyState === 'complete') warmImageText();
+  else window.addEventListener('load', warmImageText, { once: true });
 
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type) handleCommand(message.type);

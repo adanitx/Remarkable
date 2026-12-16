@@ -43,8 +43,38 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
   }
+  if (message?.type === 'remarkable:ocr') {
+    recognizeImage(message.dataUrl).then(
+      (words) => sendResponse({ words }),
+      (error) => sendResponse({ error: error.message })
+    );
+    return true;
+  }
   return false;
 });
+
+let offscreenSetup = null;
+
+function ensureOffscreen() {
+  offscreenSetup ??= chrome.runtime
+    .getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })
+    .then((contexts) => (contexts.length ? null : chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['WORKERS'],
+      justification: 'Reconocer texto de imágenes con Tesseract.js dentro de la extensión.'
+    })))
+    .finally(() => {
+      offscreenSetup = null;
+    });
+  return offscreenSetup;
+}
+
+async function recognizeImage(dataUrl) {
+  await ensureOffscreen();
+  const reply = await chrome.runtime.sendMessage({ type: 'remarkable:ocr-run', dataUrl });
+  if (!reply || reply.error) throw new Error(reply?.error || 'El OCR no respondió.');
+  return reply.words;
+}
 
 let lastCaptureAt = 0;
 const CAPTURE_INTERVAL_MS = 600;
