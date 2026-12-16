@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Remarkable",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Buscador personalizado con halo temporal que remarca la coincidencia activa, también en PDF.",
   "permissions": ["storage", "unlimitedStorage", "activeTab", "scripting", "offscreen"],
   "optional_host_permissions": ["<all_urls>", "file:///*"],
