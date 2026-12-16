@@ -21,6 +21,10 @@
   const SAVED_HL = 'remarkable-saved';
   const MAX_MATCHES = 5000;
   const RESOLVE_DISTANCE = 600;
+  const INLINE_TAGS = new Set([
+    'SPAN', 'A', 'B', 'I', 'U', 'S', 'EM', 'STRONG', 'SMALL', 'SUB', 'SUP', 'MARK', 'CODE',
+    'FONT', 'ABBR', 'CITE', 'DFN', 'KBD', 'Q', 'SAMP', 'TIME', 'VAR', 'BDI', 'BDO', 'DEL', 'INS', 'LABEL'
+  ]);
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'IFRAME']);
   const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta']);
   const supportsHighlights = typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight !== 'undefined';
@@ -293,43 +297,100 @@
     }
   }
 
+  function queryPattern(query) {
+    const source = query.trim().split(/\s+/)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('\\s*');
+    return new RegExp(source || query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  }
+
+  function nodeAt(starts, index) {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (starts[mid] <= index) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+
   function collectRanges(query) {
     const found = [];
     if (!query || !document.body) return [];
 
-    const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    const pattern = queryPattern(query);
     const visibility = new WeakMap();
     const isVisible = (el) => {
       if (!visibility.has(el)) visibility.set(el, !el.checkVisibility || el.checkVisibility());
       return visibility.get(el);
     };
+    const blocks = new WeakMap();
+    const blockOf = (el) => {
+      let block = blocks.get(el);
+      if (!block) {
+        block = INLINE_TAGS.has(el.tagName) && el.parentElement ? blockOf(el.parentElement) : el;
+        blocks.set(el, block);
+      }
+      return block;
+    };
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const parent = node.parentElement;
-        if (!parent || SKIP_TAGS.has(parent.tagName)) return NodeFilter.FILTER_REJECT;
-        pattern.lastIndex = 0;
-        if (!pattern.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
-        return isVisible(parent) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        return parent && !SKIP_TAGS.has(parent.tagName) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
       }
     });
 
     const seenPlaces = new Set();
-    let node;
-    while ((node = walker.nextNode()) && found.length < MAX_MATCHES) {
+    const searchSegment = (nodes, starts, text) => {
       pattern.lastIndex = 0;
       let match;
-      while ((match = pattern.exec(node.nodeValue))) {
+      while ((match = pattern.exec(text)) && found.length < MAX_MATCHES) {
+        if (!match[0].length) {
+          pattern.lastIndex++;
+          continue;
+        }
+        const end = match.index + match[0].length;
+        const first = nodeAt(starts, match.index);
+        const last = nodeAt(starts, end - 1);
+        const startNode = nodes[first];
+        const endNode = nodes[last];
+        if (!isVisible(startNode.parentElement) || !isVisible(endNode.parentElement)) continue;
         const range = document.createRange();
-        range.setStart(node, match.index);
-        range.setEnd(node, match.index + match[0].length);
+        range.setStart(startNode, match.index - starts[first]);
+        range.setEnd(endNode, end - starts[last]);
         const rect = range.getBoundingClientRect();
         if (!rect.width && !rect.height) continue;
         const place = `${Math.round(rect.left)}|${Math.round(rect.top)}|${Math.round(rect.width)}|${Math.round(rect.height)}`;
         if (seenPlaces.has(place)) continue;
         seenPlaces.add(place);
-        found.push({ range, anchor: node });
+        found.push({ range, anchor: startNode });
       }
+    };
+
+    let nodes = [];
+    let starts = [];
+    let text = '';
+    let block = null;
+    let pdfLayer = false;
+    let node;
+    while ((node = walker.nextNode()) && found.length < MAX_MATCHES) {
+      const nodeBlock = blockOf(node.parentElement);
+      if (nodeBlock !== block) {
+        if (nodes.length) searchSegment(nodes, starts, text);
+        nodes = [];
+        starts = [];
+        text = '';
+        block = nodeBlock;
+        pdfLayer = block.classList.contains('textLayer');
+      }
+      // pdf.js inserts whitespace-only spans for glyph gaps that are not real spaces in the text.
+      if (pdfLayer && !node.nodeValue.trim()) continue;
+      nodes.push(node);
+      starts.push(text.length);
+      text += node.nodeValue;
     }
+    if (nodes.length && found.length < MAX_MATCHES) searchSegment(nodes, starts, text);
     collectFieldMatches(pattern, found, seenPlaces);
     found.sort((a, b) => {
       if (a.anchor === b.anchor) return 0;
