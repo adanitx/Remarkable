@@ -49,8 +49,8 @@ function renderCanvas(page, viewport, canvas) {
 // Browser zoom changes devicePixelRatio; re-render pages so the PDF stays sharp at the new zoom.
 let renderedRatio = window.devicePixelRatio;
 let rerenderTimer = 0;
-window.addEventListener('resize', () => {
-  if (window.devicePixelRatio === renderedRatio) return;
+
+function rerenderPages(delay) {
   clearTimeout(rerenderTimer);
   rerenderTimer = setTimeout(() => {
     renderedRatio = window.devicePixelRatio;
@@ -58,8 +58,75 @@ window.addEventListener('resize', () => {
       renderedPages.delete(wrap);
       lazyCanvas.observe(wrap);
     }
-  }, 200);
+  }, delay);
+}
+
+window.addEventListener('resize', () => {
+  if (window.devicePixelRatio !== renderedRatio) rerenderPages(200);
 });
+
+const pageEntries = [];
+const MIN_SCALE = 0.25;
+const MAX_SCALE = 8;
+let currentScale = 1;
+let fitScale = 1;
+
+function layoutEntry(entry) {
+  const viewport = entry.page.getViewport({ scale: currentScale });
+  entry.viewport = viewport;
+  entry.wrap.style.width = `${viewport.width}px`;
+  entry.wrap.style.height = `${viewport.height}px`;
+  entry.canvas.style.width = `${viewport.width}px`;
+  entry.canvas.style.height = `${viewport.height}px`;
+  entry.textDiv.style.setProperty('--scale-factor', viewport.scale);
+  entry.textDiv.style.setProperty('--total-scale-factor', viewport.scale);
+  entry.textLayer?.update({ viewport });
+}
+
+function anchorPage(x, y) {
+  let best = null;
+  let bestDistance = Infinity;
+  for (const entry of pageEntries) {
+    const r = entry.wrap.getBoundingClientRect();
+    const distance = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    if (distance < bestDistance) {
+      best = { entry, fx: (x - r.left) / r.width, fy: (y - r.top) / r.height };
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+// Own zoom instead of Chrome's: page zoom and pinch-zoom would magnify the bitmap and desync the scrollbars.
+function setScale(next, x = window.innerWidth / 2, y = window.innerHeight / 2) {
+  next = Math.min(MAX_SCALE, Math.max(MIN_SCALE, next));
+  if (!pageEntries.length || Math.abs(next - currentScale) < 1e-3) return;
+  const anchor = anchorPage(x, y);
+  currentScale = next;
+  for (const entry of pageEntries) layoutEntry(entry);
+  if (anchor) {
+    const r = anchor.entry.wrap.getBoundingClientRect();
+    window.scrollBy({ left: r.left + anchor.fx * r.width - x, top: r.top + anchor.fy * r.height - y, behavior: 'instant' });
+  }
+  document.querySelectorAll('.remarkable-halo').forEach((node) => node.remove());
+  rerenderPages(150);
+}
+
+window.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  setScale(currentScale * Math.exp(-e.deltaY * 0.002), e.clientX, e.clientY);
+}, { passive: false });
+
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+  if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') setScale(currentScale * 1.25);
+  else if (e.key === '-' || e.code === 'NumpadSubtract') setScale(currentScale / 1.25);
+  else if (e.key === '0' || e.code === 'Numpad0') setScale(fitScale);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
 
 function askPassword(updatePassword, reason, task) {
   const incorrect = reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD;
@@ -85,34 +152,35 @@ async function load() {
 
   const first = await pdf.getPage(1);
   const baseWidth = first.getViewport({ scale: 1 }).width;
-  const scale = Math.min(2, Math.max(0.5, (document.documentElement.clientWidth - 48) / baseWidth));
+  fitScale = Math.min(2, Math.max(0.5, (document.documentElement.clientWidth - 48) / baseWidth));
+  currentScale = fitScale;
 
   for (let number = 1; number <= pdf.numPages; number++) {
     const page = number === 1 ? first : await pdf.getPage(number);
-    const viewport = page.getViewport({ scale });
 
     const wrap = document.createElement('div');
     wrap.className = 'page';
-    wrap.style.width = `${viewport.width}px`;
-    wrap.style.height = `${viewport.height}px`;
-
     const canvas = document.createElement('canvas');
     const textDiv = document.createElement('div');
     textDiv.className = 'textLayer';
-    textDiv.style.setProperty('--scale-factor', viewport.scale);
-    textDiv.style.setProperty('--total-scale-factor', viewport.scale);
     wrap.append(canvas, textDiv);
     pagesEl.append(wrap);
 
-    canvasRenderers.set(wrap, () => renderCanvas(page, viewport, canvas));
+    const entry = { page, wrap, canvas, textDiv, textLayer: null, viewport: null };
+    layoutEntry(entry);
+    pageEntries.push(entry);
+    canvasRenderers.set(wrap, () => renderCanvas(page, entry.viewport, canvas));
     lazyCanvas.observe(wrap);
 
     const textLayer = new pdfjsLib.TextLayer({
       textContentSource: page.streamTextContent(),
       container: textDiv,
-      viewport
+      viewport: entry.viewport
     });
     await textLayer.render();
+    entry.textLayer = textLayer;
+    // The user may have zoomed while this page's text was still rendering.
+    textLayer.update({ viewport: entry.viewport });
     statusEl.textContent = `Preparando texto… ${number}/${pdf.numPages}`;
   }
 
