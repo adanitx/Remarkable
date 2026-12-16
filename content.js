@@ -34,7 +34,7 @@
   let settings = { ...DEFAULTS };
   const state = {
     host: null, root: null, input: null, count: null, panel: null,
-    ranges: [], current: -1, saved: [], query: ''
+    ranges: [], current: -1, saved: [], query: '', excel: false, delegate: false
   };
   let refreshTimer = 0;
   const savedMeta = new WeakMap();
@@ -64,6 +64,7 @@
       if (key in DEFAULTS) settings[key] = change.newValue ?? DEFAULTS[key];
     }
     state.host?.classList.toggle('dark', !!settings.darkMode);
+    if (!settings.excelMode) state.delegate = false;
   });
 
   function scrollFieldTo(field, range) {
@@ -126,7 +127,7 @@
   function showHalos(ranges, primary) {
     const focus = primary ?? ranges[0];
     if (!focus) return;
-    if (!isImagePage()) revealRange(focus);
+    if (!isImagePage() && !state.excel) revealRange(focus);
 
     document.querySelectorAll('.remarkable-halo').forEach((node) => node.remove());
 
@@ -239,7 +240,7 @@
   function updateSaveButton() {
     const btn = state.root?.querySelector('[data-act=save]');
     if (!btn) return;
-    btn.hidden = isImagePage();
+    btn.hidden = isImagePage() || state.excel;
     const range = currentRange();
     const isSaved = !!range && savedIndexOf(range) >= 0;
     btn.textContent = isSaved ? '-' : '+';
@@ -248,7 +249,7 @@
 
   function setSaved(wanted) {
     const range = currentRange();
-    if (!range || isImagePage() || !range.toString().trim()) return;
+    if (!range || isImagePage() || state.excel || !range.toString().trim()) return;
     const index = savedIndexOf(range);
     if (wanted && index < 0) state.saved.push(rememberSaved(range.cloneRange()));
     else if (!wanted && index >= 0) state.saved.splice(index, 1);
@@ -513,6 +514,226 @@
     return !!imageElement();
   }
 
+  // Excel for the web draws cells on <canvas>: the bridge drives Excel's own "Find all" and halos its active cell.
+  const EXCEL_HOST = /(^|\.)(officeapps(-df)?\.live\.com|cloud\.microsoft)$/i;
+  const excel = { token: 0, nav: 0, layer: null, busyUntil: 0 };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function waitFor(fn, timeout = 4000) {
+    const start = Date.now();
+    let value;
+    while (!(value = fn()) && Date.now() - start < timeout) await sleep(60);
+    return value;
+  }
+
+  function isExcelWeb() {
+    return !!settings.excelMode && EXCEL_HOST.test(location.hostname) &&
+      !!document.getElementById('FindAndSelect') && !!document.querySelector('[id$="ewaCtl_gridDiv"]');
+  }
+
+  function excelSelection() {
+    return [...document.querySelectorAll('.ewr-selection-inner-border')].find((el) => el.checkVisibility()) ?? null;
+  }
+
+  function excelMatch(index) {
+    return {
+      excelIndex: index,
+      startContainer: document.body,
+      endContainer: document.body,
+      startOffset: index,
+      endOffset: index,
+      toString: () => '',
+      getBoundingClientRect: () => excelSelection()?.getBoundingClientRect() ?? new DOMRect()
+    };
+  }
+
+  function excelDialog() {
+    return document.getElementById('findTextId')?.closest('[role=dialog]') ?? null;
+  }
+
+  function hideExcelDialog() {
+    const dialog = excelDialog();
+    const layer = dialog?.closest('.ms-Layer') ?? dialog;
+    if (!layer) return;
+    excel.layer = layer;
+    layer.style.setProperty('transform', 'translate(-20000px, 0)', 'important');
+  }
+
+  async function openExcelFind() {
+    let input = document.getElementById('findTextId');
+    if (!input) {
+      document.getElementById('FindAndSelect')?.click();
+      const item = await waitFor(() => {
+        const menus = [...document.querySelectorAll('[role=menu]')].filter((menu) => menu.checkVisibility());
+        return menus.at(-1)?.querySelector('[role=menuitem]');
+      }, 3000);
+      if (!item) throw new Error('No se encontró «Buscar y seleccionar» en la cinta de Excel.');
+      item.click();
+      input = await waitFor(() => document.getElementById('findTextId'), 4000);
+      if (!input) throw new Error('Excel no abrió su cuadro de búsqueda.');
+    }
+    hideExcelDialog();
+    return input;
+  }
+
+  function excelRows() {
+    const pane = document.getElementById('findAndReplaceScrollablePane');
+    return pane ? [...pane.querySelectorAll('[data-automationid="DetailsRow"]')] : [];
+  }
+
+  function excelTotal() {
+    const text = excelDialog()?.innerText ?? '';
+    const match = text.match(/\((\d[\d.,\s\u00a0\u202f]*)\)/);
+    return match ? Number(match[1].replace(/\D/g, '')) : excelRows().length;
+  }
+
+  async function excelFindAll(query) {
+    excel.busyUntil = Date.now() + 10000;
+    try {
+      return await excelFindAllNow(query);
+    } finally {
+      excel.busyUntil = Date.now() + 1000;
+    }
+  }
+
+  async function excelFindAllNow(query) {
+    const input = await openExcelFind();
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setValue.call(input, query);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const button = document.getElementById('DialogSecondaryActionButton');
+    if (!button) throw new Error('No se encontró «Buscar todo» en Excel.');
+    const previous = excelRows()[0];
+    const before = excelDialog()?.innerText;
+    button.click();
+    const needle = query.toLowerCase();
+    const literal = !/[*?~]/.test(query);
+    let emptySince = 0;
+    let empty = false;
+    const fresh = () => {
+      const first = excelRows()[0];
+      if (!first) {
+        // Excel clears the list before showing new results: only a lasting empty list with changed text means "no results".
+        const changed = excelDialog()?.innerText !== before;
+        const counted = /\(\d[\d.,\s\u00a0\u202f]*\)/.test(excelDialog()?.innerText ?? '');
+        if (!changed || counted) {
+          emptySince = 0;
+          return false;
+        }
+        emptySince ||= Date.now();
+        empty = Date.now() - emptySince > 900;
+        return empty;
+      }
+      emptySince = 0;
+      if (first === previous && !literal) return false;
+      const value = first.querySelectorAll('[role=gridcell]')[2]?.innerText ?? first.innerText;
+      return !literal || value.toLowerCase().includes(needle);
+    };
+    if (!(await waitFor(fresh, 8000)) || empty) return 0;
+    // The same first row can survive from the previous query: let the count settle.
+    await sleep(300);
+    return excelTotal();
+  }
+
+  async function excelRow(index) {
+    const selector = `[data-automationid="DetailsRow"][data-item-index="${index}"]`;
+    const pane = document.getElementById('findAndReplaceScrollablePane');
+    if (!pane) return null;
+    const scroller = pane.querySelector('.ms-ScrollablePane--contentContainer') ??
+      [pane, ...pane.querySelectorAll('*')].find((el) => el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) ??
+      pane;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const row = pane.querySelector(selector);
+      if (row) return row;
+      const height = excelRows()[0]?.getBoundingClientRect().height || 34;
+      scroller.scrollTop = Math.max(0, index * height - scroller.clientHeight / 2);
+      await sleep(120);
+    }
+    return null;
+  }
+
+  async function excelGoTo(index) {
+    const nav = ++excel.nav;
+    const row = await excelRow(index);
+    if (nav !== excel.nav || !row) return;
+    excel.busyUntil = Date.now() + 1500;
+    row.click();
+    await sleep(350);
+    if (nav !== excel.nav) return;
+    hideExcelDialog();
+    showHalo(state.ranges[index]);
+    state.input?.focus();
+  }
+
+  async function runExcelSearch(query) {
+    const token = ++excel.token;
+    excel.nav++;
+    state.ranges = [];
+    state.current = -1;
+    if (state.count) state.count.textContent = query ? '…' : '';
+    if (!query) return;
+    // Wait for a pause in typing: each "Find all" is a round trip to Excel.
+    await sleep(300);
+    if (token !== excel.token) return;
+    let total;
+    try {
+      total = await excelFindAll(query);
+    } catch (error) {
+      console.warn('Remarkable: no se pudo usar la búsqueda de Excel', error);
+      if (token === excel.token && state.count) state.count.textContent = 'Excel';
+      return;
+    }
+    if (token !== excel.token) return;
+    state.ranges = Array.from({ length: total }, (_, index) => excelMatch(index));
+    state.input?.focus();
+    goTo(0);
+  }
+
+  function closeExcelFind() {
+    excel.token++;
+    excel.nav++;
+    const dialog = excelDialog();
+    if (excel.layer) excel.layer.style.removeProperty('transform');
+    excel.layer = null;
+    if (!dialog) return;
+    const close = dialog.querySelector('.ms-Dialog-button--close') ??
+      [...dialog.querySelectorAll('button')].find((button) => /cerrar|close|fermer|schlie|chiudi|fechar/i.test(button.getAttribute('aria-label') || ''));
+    if (close) close.click();
+    else dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+  }
+
+  let excelAnnounced = false;
+  // Excel moves focus into its (hidden) find dialog while it works: keep typing in Remarkable's bar.
+  // Hide focus on the bar from Excel's focus trap (window capture runs before its listeners), so they do not fight.
+  const shieldFocus = (e) => {
+    if (state.excel && state.host && e.target === state.host) e.stopImmediatePropagation();
+  };
+  window.addEventListener('focus', shieldFocus, true);
+  window.addEventListener('focusin', shieldFocus, true);
+  let refocusQueued = false;
+  document.addEventListener('focusin', (e) => {
+    if (!state.excel || !state.input || state.host?.contains(e.target)) return;
+    if (!(excel.layer?.contains(e.target) || excel.busyUntil > Date.now()) || refocusQueued) return;
+    refocusQueued = true;
+    setTimeout(() => {
+      refocusQueued = false;
+      state.input?.focus({ preventScroll: true });
+    }, 0);
+  }, true);
+  function announceExcelFrame() {
+    if (excelAnnounced || window === window.top || !isExcelWeb()) return;
+    excelAnnounced = true;
+    chrome.runtime.sendMessage({ type: 'remarkable:excel-frame' }).catch(() => {});
+  }
+  if (EXCEL_HOST.test(location.hostname) && window !== window.top) {
+    // Excel builds its UI long after document_idle.
+    let tries = 0;
+    const timer = setInterval(() => {
+      announceExcelFrame();
+      if (excelAnnounced || ++tries > 60) clearInterval(timer);
+    }, 2000);
+  }
+
   const imageText = { words: null, pending: null };
 
   const viewer = { el: null, img: null, scale: 1, drag: null };
@@ -715,11 +936,11 @@
   }
 
   function overLimit() {
-    return state.ranges.length > settings.highlightLimit;
+    return !state.excel && state.ranges.length > settings.highlightLimit;
   }
 
   function paintHighlights() {
-    if (!supportsHighlights || isImagePage()) return;
+    if (!supportsHighlights || isImagePage() || state.excel) return;
     if (overLimit()) CSS.highlights.delete(MATCH_HL);
     else if (state.ranges.length) CSS.highlights.set(MATCH_HL, new Highlight(...state.ranges));
     else CSS.highlights.delete(MATCH_HL);
@@ -755,6 +976,10 @@
     paintHighlights();
     updateCount();
     const range = state.ranges[state.current];
+    if (state.excel) {
+      excelGoTo(state.current);
+      return;
+    }
     if (isImagePage()) revealImageWord(range.word);
     if (isImagePage() || (settings.haloAuto && !overLimit())) showHalo(range);
     else revealRange(range);
@@ -762,6 +987,10 @@
 
   function runSearch(query) {
     state.query = query;
+    if (state.excel) {
+      runExcelSearch(query);
+      return;
+    }
     if (isImagePage()) {
       runImageSearch(query);
       return;
@@ -774,7 +1003,7 @@
   }
 
   function refreshRanges() {
-    if (!state.query || !state.host || isImagePage()) return;
+    if (!state.query || !state.host || isImagePage() || state.excel) return;
     const previous = state.current;
     state.ranges = collectRanges(state.query);
     resolveSaved();
@@ -824,6 +1053,8 @@
   }
 
   function closeBar() {
+    if (state.excel) closeExcelFind();
+    state.excel = false;
     state.host?.remove();
     state.host = null;
     state.root = null;
@@ -1234,6 +1465,10 @@
   `;
 
   function openBar() {
+    if (state.delegate) {
+      chrome.runtime.sendMessage({ type: 'remarkable:delegate', command: 'open-bar' }).catch(() => {});
+      return;
+    }
     if (state.host) {
       state.input.focus();
       state.input.select();
@@ -1266,6 +1501,7 @@
 
     const input = root.querySelector('input');
     state.host = host;
+    state.excel = isExcelWeb();
     state.root = root;
     state.input = input;
     state.count = root.querySelector('.count');
@@ -1332,10 +1568,15 @@
   }
 
   function handleCommand(type) {
-    if (type === 'open-bar') {
+    if (type === 'remarkable:excel-delegate') {
+      state.delegate = true;
+    } else if (type === 'remarkable:excel-undelegate') {
+      state.delegate = false;
+    } else if (type === 'open-bar') {
       openBar();
     } else if (type === 'halo') {
-      remarkAll();
+      if (state.delegate) chrome.runtime.sendMessage({ type: 'remarkable:delegate', command: 'halo' }).catch(() => {});
+      else remarkAll();
     }
   }
 
@@ -1362,6 +1603,12 @@
       e.stopPropagation();
       openBar();
     } else if (combo === settings.haloShortcut) {
+      if (state.delegate) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCommand('halo');
+        return;
+      }
       if (!remarkTargets().ranges.length) return;
       e.preventDefault();
       e.stopPropagation();

@@ -52,7 +52,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
   }
+  if (message?.type === 'remarkable:excel-frame' && sender.tab) {
+    const tabId = sender.tab.id;
+    chrome.storage.session.set({ [`excelFrame:${tabId}`]: sender.frameId })
+      .then(() => chrome.tabs.sendMessage(tabId, { type: 'remarkable:excel-delegate' }, { frameId: 0 }))
+      .catch(() => {});
+    return false;
+  }
+  if (message?.type === 'remarkable:delegate' && sender.tab) {
+    sendToPage(sender.tab.id, message.command);
+    return false;
+  }
   return false;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  chrome.storage.session.remove(`excelFrame:${tabId}`).catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'loading' && info.url) chrome.storage.session.remove(`excelFrame:${tabId}`).catch(() => {});
 });
 
 let offscreenSetup = null;
@@ -149,6 +168,18 @@ chrome.commands.onCommand.addListener(async (command) => {
 
 async function sendToPage(tabId, type) {
   const message = { type };
+  const key = `excelFrame:${tabId}`;
+  const { [key]: excelFrame } = await chrome.storage.session.get(key);
+  if (excelFrame != null) {
+    try {
+      await chrome.tabs.sendMessage(tabId, message, { frameId: excelFrame });
+      return;
+    } catch {
+      await chrome.storage.session.remove(key);
+    }
+  }
+  // No live Excel frame: make sure the top frame handles the command itself.
+  chrome.tabs.sendMessage(tabId, { type: 'remarkable:excel-undelegate' }, { frameId: 0 }).catch(() => {});
   try {
     await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
     return;
